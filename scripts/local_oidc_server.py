@@ -56,6 +56,8 @@ class LocalOIDCServer:
 
             def do_GET(self) -> None:  # noqa: N802
                 parsed = urlsplit(self.path)
+                # Log path only (never query strings) so code/state never reach logs.
+                print(f"OIDC GET {parsed.path}", flush=True)
                 if parsed.path == "/.well-known/openid-configuration":
                     self._send_json(
                         200,
@@ -63,8 +65,16 @@ class LocalOIDCServer:
                             "issuer": oidc.issuer_url,
                             "authorization_endpoint": f"{oidc.issuer_url}/authorize",
                             "token_endpoint": f"{oidc.issuer_url}/token",
+                            "jwks_uri": f"{oidc.issuer_url}/jwks",
+                            "response_types_supported": ["code"],
+                            "subject_types_supported": ["public"],
+                            "id_token_signing_alg_values_supported": ["RS256"],
                         },
                     )
+                    return
+
+                if parsed.path == "/jwks":
+                    self._send_json(200, {"keys": []})
                     return
 
                 if parsed.path == "/authorize":
@@ -92,6 +102,7 @@ class LocalOIDCServer:
 
             def do_POST(self) -> None:  # noqa: N802
                 parsed = urlsplit(self.path)
+                print(f"OIDC POST {parsed.path}", flush=True)
                 if parsed.path != "/token":
                     self._send_json(404, {"error": "not_found"})
                     return
