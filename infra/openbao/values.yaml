@@ -36,36 +36,49 @@ server:
     size: 1Gi
 
   # Download openbao-plugin-secrets-oauthapp v3.4.3 once per pod start into emptyDir.
-  # bootstrap.sh computes its SHA-256 and registers it with OpenBao before enabling oauth2/.
+  # Uses python:3.12-slim stdlib (lzma/tarfile/hashlib) so it runs non-root without apk/apt.
   extraInitContainers:
     - name: install-oauthapp-plugin
-      image: alpine:3.21
+      image: python:3.12-slim
       command:
-        - sh
-        - -eu
+        - python3
         - -c
         - |
-          PLUGIN_VERSION="v3.4.3"
-          case "$(uname -m)" in
-            x86_64)  ARCH="amd64" ;;
-            aarch64) ARCH="arm64" ;;
-            *) echo "unsupported arch: $(uname -m)" >&2; exit 1 ;;
-          esac
-          URL="https://github.com/openbao/openbao-plugin-secrets-oauthapp/releases/download/${PLUGIN_VERSION}/openbao-plugin-secrets-oauthapp-${PLUGIN_VERSION}-linux-${ARCH}.tar.xz"
-          apk add --no-cache curl xz tar >/dev/null
-          rm -rf /tmp/plugin && mkdir -p /tmp/plugin
-          curl -fsSL "$URL" -o /tmp/plugin/oauthapp.tar.xz
-          xz -dc /tmp/plugin/oauthapp.tar.xz | tar -xf - -C /tmp/plugin
-          BIN="$(find /tmp/plugin -type f -name '*oauthapp*' ! -name '*.tar.xz' | head -n 1)"
-          if [ -z "$BIN" ]; then
-            echo "oauthapp binary not found in archive" >&2
-            ls -laR /tmp/plugin >&2
-            exit 1
-          fi
-          chmod 0755 /opt/openbao/plugins
-          cp "$BIN" /opt/openbao/plugins/oauthapp
-          chmod 0755 /opt/openbao/plugins/oauthapp
-          sha256sum /opt/openbao/plugins/oauthapp | awk '{print $1}' > /opt/openbao/plugins/oauthapp.sha256
+          import hashlib, os, platform, shutil, tarfile, urllib.request
+          version = "v3.4.3"
+          machine = platform.machine().lower()
+          arch = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(machine)
+          if not arch:
+              raise SystemExit(f"unsupported arch: {machine}")
+          url = (
+              f"https://github.com/openbao/openbao-plugin-secrets-oauthapp/releases/download/"
+              f"{version}/openbao-plugin-secrets-oauthapp-{version}-linux-{arch}.tar.xz"
+          )
+          archive = "/tmp/oauthapp.tar.xz"
+          extract_dir = "/tmp/oauthapp_extract"
+          shutil.rmtree(extract_dir, ignore_errors=True)
+          os.makedirs(extract_dir, exist_ok=True)
+          urllib.request.urlretrieve(url, archive)
+          with tarfile.open(archive, "r:xz") as tf:
+              tf.extractall(extract_dir, filter="data")
+          binary = None
+          for root, _, files in os.walk(extract_dir):
+              for name in files:
+                  if "oauthapp" in name and not name.endswith(".tar.xz"):
+                      binary = os.path.join(root, name)
+                      break
+              if binary:
+                  break
+          if not binary:
+              raise SystemExit("oauthapp binary not found in archive")
+          dst = "/opt/openbao/plugins/oauthapp"
+          shutil.copyfile(binary, dst)
+          os.chmod(dst, 0o755)
+          with open(dst, "rb") as fh:
+              digest = hashlib.sha256(fh.read()).hexdigest()
+          with open("/opt/openbao/plugins/oauthapp.sha256", "w", encoding="utf-8") as fh:
+              fh.write(digest + "\n")
+          print(f"Installed oauthapp {version} ({arch}), sha256={digest}")
       volumeMounts:
         - name: openbao-plugins
           mountPath: /opt/openbao/plugins
