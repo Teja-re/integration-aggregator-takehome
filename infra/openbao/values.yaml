@@ -1,0 +1,78 @@
+# Values for the official openbao/openbao Helm chart (https://openbao.github.io/openbao-helm).
+# Uses standalone mode with file storage so plugin registrations and OAuth credentials
+# survive pod restarts inside minikube.
+
+global:
+  tlsDisable: true
+
+injector:
+  enabled: false
+
+server:
+  image:
+    repository: openbao/openbao
+    tag: "2.7.4"
+    pullPolicy: IfNotPresent
+
+  standalone:
+    enabled: true
+    config: |
+      ui = true
+
+      listener "tcp" {
+        tls_disable = 1
+        address = "[::]:8200"
+        cluster_address = "[::]:8201"
+      }
+
+      storage "file" {
+        path = "/openbao/data"
+      }
+
+      plugin_directory = "/opt/openbao/plugins"
+
+  dataStorage:
+    enabled: true
+    size: 1Gi
+
+  # Download openbao-plugin-secrets-oauthapp v3.4.3 once per pod start into emptyDir.
+  # bootstrap.sh computes its SHA-256 and registers it with OpenBao before enabling oauth2/.
+  extraInitContainers:
+    - name: install-oauthapp-plugin
+      image: alpine:3.21
+      command:
+        - sh
+        - -eu
+        - -c
+        - |
+          PLUGIN_VERSION="v3.4.3"
+          case "$(uname -m)" in
+            x86_64)  ARCH="amd64" ;;
+            aarch64) ARCH="arm64" ;;
+            *) echo "unsupported arch: $(uname -m)" >&2; exit 1 ;;
+          esac
+          URL="https://github.com/openbao/openbao-plugin-secrets-oauthapp/releases/download/${PLUGIN_VERSION}/openbao-plugin-secrets-oauthapp-${PLUGIN_VERSION}-linux-${ARCH}.tar.xz"
+          apk add --no-cache curl xz tar >/dev/null
+          rm -rf /tmp/plugin && mkdir -p /tmp/plugin
+          curl -fsSL "$URL" -o /tmp/plugin/oauthapp.tar.xz
+          tar -xJf /tmp/plugin/oauthapp.tar.xz -C /tmp/plugin
+          BIN="$(find /tmp/plugin -type f -name '*oauthapp*' ! -name '*.tar.xz' | head -n 1)"
+          if [ -z "$BIN" ]; then
+            echo "oauthapp binary not found in archive" >&2
+            exit 1
+          fi
+          cp "$BIN" /opt/openbao/plugins/oauthapp
+          chmod 0755 /opt/openbao/plugins/oauthapp
+          sha256sum /opt/openbao/plugins/oauthapp | awk '{print $1}' > /opt/openbao/plugins/oauthapp.sha256
+      volumeMounts:
+        - name: openbao-plugins
+          mountPath: /opt/openbao/plugins
+
+  volumes:
+    - name: openbao-plugins
+      emptyDir: {}
+
+  volumeMounts:
+    - name: openbao-plugins
+      mountPath: /opt/openbao/plugins
+      readOnly: true

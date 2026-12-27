@@ -1,0 +1,171 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  unit-and-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: service/requirements-dev.txt
+
+      - name: Install test dependencies
+        run: pip install -r service/requirements-dev.txt
+
+      - name: Run unit and flow tests
+        run: pytest -v service/tests
+
+      - name: Validate shell scripts
+        run: |
+          bash -n infra/openbao/bootstrap.sh
+          bash -n infra/minikube/setup.sh
+          bash -n infra/minikube/teardown.sh
+          bash -n scripts/smoke_test.sh
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Lint and render Helm chart
+        run: |
+          helm lint charts/oauth-broker
+          helm template oauth-broker charts/oauth-broker >/dev/null
+
+  e2e-minikube:
+    needs: unit-and-lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: service/requirements-dev.txt
+
+      - name: Install Python dependencies for perf script
+        run: pip install -r service/requirements.txt
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Start minikube
+        uses: medyagh/setup-minikube@latest
+        with:
+          minikube-version: latest
+
+      - name: Run make up twice (verify idempotency)
+        run: |
+          make up
+          make up
+          make status
+
+      - name: Run local OIDC provider inside runner + smoke test + perf test
+        run: |
+          HOST_IP="$(minikube ssh -- "getent hosts host.minikube.internal | awk '{print \$1}'" | tr -d '\r\n' || true)"
+          if [ -z "${HOST_IP}" ]; then
+            HOST_IP="host.minikube.internal"
+          fi
+          OIDC_BIND_HOST=0.0.0.0 \
+          OIDC_PORT=9000 \
+          OIDC_ISSUER_URL="http://${HOST_IP}:9000" \
+          python3 scripts/local_oidc_server.py >oidc.log 2>&1 &
+          OIDC_PID=$!
+          kubectl port-forward -n oauth-platform svc/oauth-broker 8080:8080 >pf.log 2>&1 &
+          PF_PID=$!
+          trap 'kill "${OIDC_PID}" "${PF_PID}" 2>/dev/null || true' EXIT
+          sleep 3
+          curl -fsS "http://${HOST_IP}:9000/.well-known/openid-configuration" >/dev/null
+          # Reach runner-hosted OIDC from OpenBao pod via minikube host IP.
+          BASE_URL="http://127.0.0.1:8080" \
+          OIDC_ISSUER="http://${HOST_IP}:9000" \
+          CALLBACK_URL="http://127.0.0.1:8080/callback" \
+          bash scripts/smoke_test.sh
+          python3 scripts/perf_test.py \
+            --base-url http://127.0.0.1:8080 \
+            --provider local-oidc \
+            --user-id alice \
+            --requests 60 \
+            --concurrencies 1,5,15 \
+            --markdown-out perf-report.md
+
+      - name: Upload perf report artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-report
+          path: perf-report.md
+
+      - name: Tear down deployment
+        if: always()
+        run: make down
+
+  publish:
+    needs: e2e-minikube
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Compute lowercase GHCR names and tag
+        id: meta
+        run: |
+          OWNER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          echo "image=ghcr.io/${OWNER}/oauth-broker" >> "${GITHUB_OUTPUT}"
+          echo "registry=ghcr.io/${OWNER}/charts" >> "${GITHUB_OUTPUT}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "tag=${GITHUB_REF_NAME#v}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "tag=${GITHUB_SHA::12}" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Log in to GHCR (Docker)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push container image
+        run: |
+          IMAGE="${{ steps.meta.outputs.image }}"
+          TAG="${{ steps.meta.outputs.tag }}"
+          docker build -t "${IMAGE}:${TAG}" service
+          docker push "${IMAGE}:${TAG}"
+          if [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            docker tag "${IMAGE}:${TAG}" "${IMAGE}:latest"
+            docker push "${IMAGE}:latest"
+          fi
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Package and push OCI Helm chart
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          PKG_DIR="$(mktemp -d)"
+          TAG="${{ steps.meta.outputs.tag }}"
+          CHART_VERSION="$(awk '/^version:/ {print $2}' charts/oauth-broker/Chart.yaml)"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            CHART_VERSION="${TAG}"
+          fi
+          helm package charts/oauth-broker --version "${CHART_VERSION}" --app-version "${TAG}" -d "${PKG_DIR}"
+          helm push "${PKG_DIR}"/*.tgz "oci://${{ steps.meta.outputs.registry }}"

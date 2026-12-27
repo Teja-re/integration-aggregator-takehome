@@ -1,0 +1,7 @@
+service/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+perf_report.json
+perf-report.md

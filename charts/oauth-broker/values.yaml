@@ -1,0 +1,35 @@
+# Single replica required while state and async request queue are stored in memory.
+replicaCount: 1
+
+image:
+  repository: ghcr.io/teja-re/oauth-broker
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 8080
+
+config:
+  openbaoAddr: "http://openbao.oauth-platform.svc.cluster.local:8200"
+  openbaoMount: "oauth2"
+  openbaoConnectTimeout: "3"
+  openbaoReadTimeout: "10"
+  callbackUrl: "http://127.0.0.1:8080/callback"
+  stateTtlSeconds: "300"
+  requestTtlSeconds: "120"
+  maxQueueSize: "256"
+  gunicornThreads: "8"
+  logLevel: "INFO"
+
+openbaoTokenSecret:
+  name: oauth-broker-openbao
+  key: token
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
