@@ -18,18 +18,35 @@ curl -fsS "${BASE_URL}/healthz" | grep -q '"status":"ok"'
 curl -fsS "${BASE_URL}/readyz" | grep -q '"status":"ready"'
 
 echo "2) Flow 1: Register provider '${PROVIDER}'..."
-curl -fsS -X POST "${BASE_URL}/providers" \
+REG_CODE="$(curl -sS -o "${TMP_BODY}" -w '%{http_code}' -X POST "${BASE_URL}/providers" \
   -H "Content-Type: application/json" \
-  -d "{\"provider\":\"${PROVIDER}\",\"plugin_provider\":\"oidc\",\"client_id\":\"${OIDC_CLIENT_ID}\",\"client_secret\":\"${OIDC_CLIENT_SECRET}\",\"provider_options\":{\"issuer_url\":\"${OIDC_ISSUER}\"}}" \
-  | grep -q "\"provider\":\"${PROVIDER}\""
+  -d "{\"provider\":\"${PROVIDER}\",\"plugin_provider\":\"oidc\",\"client_id\":\"${OIDC_CLIENT_ID}\",\"client_secret\":\"${OIDC_CLIENT_SECRET}\",\"provider_options\":{\"issuer_url\":\"${OIDC_ISSUER}\"}}")"
+if [ "${REG_CODE}" != "201" ]; then
+  echo "ERROR: POST /providers returned HTTP ${REG_CODE}: $(cat "${TMP_BODY}")" >&2
+  exit 1
+fi
 
 echo "3) Flow 2: Connect user '${USER_ID}' and follow OIDC redirect to callback..."
-CONNECT_JSON="$(curl -fsS -X POST "${BASE_URL}/providers/${PROVIDER}/users/${USER_ID}/connect" \
+CONN_CODE="$(curl -sS -o "${TMP_BODY}" -w '%{http_code}' -X POST "${BASE_URL}/providers/${PROVIDER}/users/${USER_ID}/connect" \
   -H "Content-Type: application/json" \
   -d "{\"redirect_url\":\"${CALLBACK_URL}\",\"scopes\":[\"openid\"]}")"
+if [ "${CONN_CODE}" != "200" ]; then
+  echo "ERROR: POST /connect returned HTTP ${CONN_CODE}: $(cat "${TMP_BODY}")" >&2
+  exit 1
+fi
+CONNECT_JSON="$(cat "${TMP_BODY}")"
 AUTH_URL="$("${PYTHON_BIN}" -c 'import json,sys; print(json.loads(sys.argv[1])["authorization_url"])' "${CONNECT_JSON}")"
 CALLBACK_LOCATION="$(curl -sS -o /dev/null -w '%{redirect_url}' "${AUTH_URL}")"
-curl -fsS "${CALLBACK_LOCATION}" | grep -q '"status":"connected"'
+if [ -z "${CALLBACK_LOCATION}" ]; then
+  echo "ERROR: OIDC authorize endpoint did not return a redirect Location" >&2
+  exit 1
+fi
+CB_CODE="$(curl -sS -o "${TMP_BODY}" -w '%{http_code}' "${CALLBACK_LOCATION}")"
+if [ "${CB_CODE}" != "200" ]; then
+  echo "ERROR: GET /callback returned HTTP ${CB_CODE}: $(cat "${TMP_BODY}")" >&2
+  exit 1
+fi
+grep -q '"status":"connected"' "${TMP_BODY}"
 
 echo "4) Flow 3: Request token asynchronously (202 + Location) and poll..."
 CODE="$(curl -sS -D "${TMP_HEADERS}" -o "${TMP_BODY}" -w '%{http_code}' "${BASE_URL}/${PROVIDER}/${USER_ID}")"
