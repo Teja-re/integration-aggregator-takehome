@@ -54,10 +54,10 @@ Because `StateStore`, `RequestStore`, and `job_queue` live in process memory, gu
 
 ## OpenBao Mode & Production Changes
 
-`infra/openbao/values.yaml` runs OpenBao in **standalone mode** with file storage (so plugin registrations and credentials survive pod restarts) and stores the unseal key + root token in a local Kubernetes Secret (`openbao-init`) strictly for single-node minikube automation.
+`infra/openbao/values.yaml` runs OpenBao in **standalone mode** with single-node **Raft integrated storage** (OpenBao 2.7.0 removed the legacy `file` backend) and stores the unseal key + root token in a local Kubernetes Secret (`openbao-init`) strictly for single-node minikube automation.
 
 For production:
-1. Replace file storage + `openbao-init` with Raft HA storage and cloud KMS auto-unseal.
+1. Scale Raft integrated storage to 3+ replicas (HA) and replace `openbao-init` with cloud KMS auto-unseal.
 2. Replace the static periodic token secret with OpenBao's **Kubernetes Auth Method** bound to a dedicated ServiceAccount.
 3. Enable TLS on OpenBao and terminate HTTPS in front of `oauth-broker`.
 4. Externalize `state`, request state, and the worker queue as described above, and add a worker pool + low-cardinality Prometheus metrics.

@@ -41,7 +41,14 @@ if [ "${STARTED}" != "true" ]; then
   exit 1
 fi
 
-STATUS_JSON="$(bao_exec bao status -format=json 2>/dev/null || true)"
+STATUS_JSON=""
+for _ in $(seq 1 15); do
+  STATUS_JSON="$(bao_exec bao status -format=json 2>/dev/null || true)"
+  if [ -n "${STATUS_JSON}" ]; then
+    break
+  fi
+  sleep 2
+done
 if [ -z "${STATUS_JSON}" ]; then
   echo "ERROR: bao status returned empty output" >&2
   kubectl logs -n "${NAMESPACE}" "${OPENBAO_POD}" --tail=40 >&2 || true
