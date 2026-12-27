@@ -55,12 +55,14 @@ server:
           apk add --no-cache curl xz tar >/dev/null
           rm -rf /tmp/plugin && mkdir -p /tmp/plugin
           curl -fsSL "$URL" -o /tmp/plugin/oauthapp.tar.xz
-          tar -xJf /tmp/plugin/oauthapp.tar.xz -C /tmp/plugin
+          xz -dc /tmp/plugin/oauthapp.tar.xz | tar -xf - -C /tmp/plugin
           BIN="$(find /tmp/plugin -type f -name '*oauthapp*' ! -name '*.tar.xz' | head -n 1)"
           if [ -z "$BIN" ]; then
             echo "oauthapp binary not found in archive" >&2
+            ls -laR /tmp/plugin >&2
             exit 1
           fi
+          chmod 0755 /opt/openbao/plugins
           cp "$BIN" /opt/openbao/plugins/oauthapp
           chmod 0755 /opt/openbao/plugins/oauthapp
           sha256sum /opt/openbao/plugins/oauthapp | awk '{print $1}' > /opt/openbao/plugins/oauthapp.sha256

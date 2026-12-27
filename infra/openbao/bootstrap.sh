@@ -20,10 +20,33 @@ until kubectl get pod -n "${NAMESPACE}" "${OPENBAO_POD}" >/dev/null 2>&1; do
   sleep 2
 done
 
-echo "Waiting for OpenBao container to be ready..."
-kubectl wait -n "${NAMESPACE}" --for=jsonpath='{.status.containerStatuses[0].started}'=true "pod/${OPENBAO_POD}" --timeout=180s
+echo "Waiting for OpenBao container to start..."
+for i in $(seq 1 90); do
+  STARTED="$(kubectl get pod -n "${NAMESPACE}" "${OPENBAO_POD}" -o jsonpath='{.status.containerStatuses[0].started}' 2>/dev/null || true)"
+  if [ "${STARTED}" = "true" ]; then
+    break
+  fi
+  INIT_TERM="$(kubectl get pod -n "${NAMESPACE}" "${OPENBAO_POD}" -o jsonpath='{.status.initContainerStatuses[0].state.terminated.exitCode}' 2>/dev/null || true)"
+  if [ -n "${INIT_TERM}" ] && [ "${INIT_TERM}" != "0" ]; then
+    echo "ERROR: initContainer failed with exit code ${INIT_TERM}" >&2
+    kubectl logs -n "${NAMESPACE}" "${OPENBAO_POD}" -c install-oauthapp-plugin >&2 || true
+    exit 1
+  fi
+  sleep 2
+done
+STARTED="$(kubectl get pod -n "${NAMESPACE}" "${OPENBAO_POD}" -o jsonpath='{.status.containerStatuses[0].started}' 2>/dev/null || true)"
+if [ "${STARTED}" != "true" ]; then
+  echo "ERROR: ${OPENBAO_POD} did not start within 180s" >&2
+  kubectl describe pod -n "${NAMESPACE}" "${OPENBAO_POD}" >&2 || true
+  exit 1
+fi
 
-STATUS_JSON="$(bao_exec bao status -format=json || true)"
+STATUS_JSON="$(bao_exec bao status -format=json 2>/dev/null || true)"
+if [ -z "${STATUS_JSON}" ]; then
+  echo "ERROR: bao status returned empty output" >&2
+  kubectl logs -n "${NAMESPACE}" "${OPENBAO_POD}" --tail=40 >&2 || true
+  exit 1
+fi
 INITIALIZED="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("initialized", False))' "${STATUS_JSON}")"
 
 if [ "${INITIALIZED}" != "True" ]; then
@@ -45,7 +68,7 @@ fi
 UNSEAL_KEY="$(kubectl get secret -n "${NAMESPACE}" "${INIT_SECRET}" -o jsonpath='{.data.unseal-key}' | base64 -d)"
 ROOT_TOKEN="$(kubectl get secret -n "${NAMESPACE}" "${INIT_SECRET}" -o jsonpath='{.data.root-token}' | base64 -d)"
 
-STATUS_JSON="$(bao_exec bao status -format=json || true)"
+STATUS_JSON="$(bao_exec bao status -format=json 2>/dev/null || true)"
 SEALED="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("sealed", True))' "${STATUS_JSON}")"
 if [ "${SEALED}" = "True" ]; then
   echo "Unsealing OpenBao..."

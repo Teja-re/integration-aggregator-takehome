@@ -70,14 +70,18 @@ jobs:
           minikube-version: latest
 
       - name: Run make up twice (verify idempotency)
+        env:
+          PROFILE: minikube
         run: |
           make up
           make up
           make status
 
       - name: Run local OIDC provider inside runner + smoke test + perf test
+        env:
+          PROFILE: minikube
         run: |
-          HOST_IP="$(minikube ssh -- "getent hosts host.minikube.internal | awk '{print \$1}'" | tr -d '\r\n' || true)"
+          HOST_IP="$(minikube ssh -p minikube -- "getent hosts host.minikube.internal | awk '{print \$1}'" | tr -d '\r\n' || true)"
           if [ -z "${HOST_IP}" ]; then
             HOST_IP="host.minikube.internal"
           fi
@@ -104,6 +108,14 @@ jobs:
             --concurrencies 1,5,15 \
             --markdown-out perf-report.md
 
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          kubectl get pods,svc,events -n oauth-platform || true
+          kubectl describe pod -n oauth-platform openbao-0 || true
+          kubectl logs -n oauth-platform openbao-0 --all-containers=true --tail=60 || true
+          kubectl logs -n oauth-platform -l app.kubernetes.io/name=oauth-broker --tail=60 || true
+
       - name: Upload perf report artifact
         uses: actions/upload-artifact@v4
         with:
@@ -112,6 +124,8 @@ jobs:
 
       - name: Tear down deployment
         if: always()
+        env:
+          PROFILE: minikube
         run: make down
 
   publish:
